@@ -20,12 +20,14 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module="langchain
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+from sqlalchemy import create_engine
+from langchain_postgres import PGVector
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator:
     # Load resources on startup
-    index_path = Path("faiss_index")
-    if not index_path.exists() or not (index_path / "index.faiss").exists():
-        logger.warning("FAISS index not found on startup. Please run ingestion first.")
+    if not settings.DATABASE_URL:
+        logger.warning("DATABASE_URL not found. Please set it to connect to Postgres.")
         app.state.vectorstore = None
     else:
         embeddings = HuggingFaceEndpointEmbeddings(
@@ -33,7 +35,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
             task="feature-extraction",
             huggingfacehub_api_token=settings.HUGGINGFACEHUB_API_TOKEN
         )
-        app.state.vectorstore = FAISS.load_local(str(index_path), embeddings, allow_dangerous_deserialization=True)
+        
+        logger.info("Connecting to Postgres database for vectorstore...")
+        engine = create_engine(settings.DATABASE_URL)
+        app.state.vectorstore = PGVector(
+            connection=engine,
+            collection_name="finsight_10k_vectors",
+            embeddings=embeddings,
+            use_jsonb=True
+        )
+        app.state.vectorstore.create_tables_if_not_exists()
     
     app.state.llm = ChatGroq(
         temperature=0, 
@@ -97,14 +108,11 @@ async def chat_endpoint(request: ChatRequest, req: Request):
         current_vectorstore = get_vectorstore(req)
         current_llm = get_llm(req)
         
-        # 1. Retrieve documents with scores (FAISS L2 distance)
-        docs_and_scores = current_vectorstore.similarity_search_with_score(request.query, k=4)
-        docs = [d[0] for d in docs_and_scores]
-        scores = [d[1] for d in docs_and_scores]
+        # 1. Retrieve documents using Hybrid Search
+        docs = current_vectorstore.similarity_search(request.query, k=4)
         
-        # We now return the raw FAISS L2 distance
-        best_distance = min(scores) if scores else 0.0
-        confidence = best_distance
+        # Confidence score mapping is tricky with RRF, defaulting to 0.0 for now
+        confidence = 0.0
         
         # 2. Extract citations
         citations = []

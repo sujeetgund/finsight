@@ -16,6 +16,9 @@ dependencies = [
     "pypdf>=6.13.0",
     "python-dotenv>=1.2.2",
     "uvicorn>=0.49.0",
+    "langchain-postgres>=0.0.13",
+    "psycopg[binary]>=3.2.4",
+    "sqlalchemy>=2.0.38",
 ]
 
 [tool.pytest.ini_options]
