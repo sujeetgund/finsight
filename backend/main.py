@@ -35,15 +35,15 @@ class Citation(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     citations: List[Citation]
+    confidence_score: float
 
 # Global variables for lazy loading
 vectorstore = None
-retriever = None
 llm = None
 
-def get_retriever():
-    global vectorstore, retriever
-    if retriever is None:
+def get_vectorstore():
+    global vectorstore
+    if vectorstore is None:
         index_path = Path("faiss_index")
         if not index_path.exists() or not (index_path / "index.faiss").exists():
             raise HTTPException(status_code=500, detail="FAISS index not found. Please run ingestion first.")
@@ -54,8 +54,7 @@ def get_retriever():
             huggingfacehub_api_token=settings.HUGGINGFACEHUB_API_TOKEN
         )
         vectorstore = FAISS.load_local(str(index_path), embeddings, allow_dangerous_deserialization=True)
-        retriever = vectorstore.as_retriever(search_kwargs={"k": 4})
-    return retriever
+    return vectorstore
 
 def get_llm():
     global llm
@@ -84,11 +83,17 @@ def format_docs(docs):
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat_endpoint(request: ChatRequest):
     try:
-        current_retriever = get_retriever()
+        current_vectorstore = get_vectorstore()
         current_llm = get_llm()
         
-        # 1. Retrieve documents
-        docs = current_retriever.invoke(request.query)
+        # 1. Retrieve documents with scores (FAISS L2 distance)
+        docs_and_scores = current_vectorstore.similarity_search_with_score(request.query, k=4)
+        docs = [d[0] for d in docs_and_scores]
+        scores = [d[1] for d in docs_and_scores]
+        
+        # Calculate rough confidence score from L2 distance (lower is better)
+        best_distance = min(scores) if scores else 1.0
+        confidence = max(0.0, min(100.0, 100.0 - (best_distance * 50.0)))
         
         # 2. Extract citations
         citations = []
@@ -115,7 +120,8 @@ async def chat_endpoint(request: ChatRequest):
         
         return ChatResponse(
             answer=response.content,
-            citations=unique_citations
+            citations=unique_citations,
+            confidence_score=round(confidence, 1)
         )
         
     except Exception as e:
