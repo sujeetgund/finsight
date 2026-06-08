@@ -76,7 +76,10 @@ def load_new_documents_concurrently(data_dir: str, ingested_files: Set[str]) -> 
                 
     return docs, new_files
 
-async def process_and_insert_batch(vectorstore: PGVector, batch: List[Document], batch_idx: int, total_batches: int):
+from langchain_postgres.v2.hybrid_search_config import HybridSearchConfig, reciprocal_rank_fusion
+from langchain_postgres import PGVectorStore, PGEngine
+
+async def process_and_insert_batch(vectorstore: PGVectorStore, batch: List[Document], batch_idx: int, total_batches: int):
     logger.info(f"Inserting batch {batch_idx}/{total_batches}...")
     await vectorstore.aadd_documents(documents=batch)
     logger.info(f"Batch {batch_idx}/{total_batches} inserted successfully.")
@@ -90,7 +93,6 @@ async def update_pgvector_index_async(data_dir: str = "data") -> None:
         logger.warning("DATABASE_URL is not set.")
         return
 
-    
     ingested_files = get_ingested_files()
     docs, new_files = load_new_documents_concurrently(data_dir, ingested_files)
     
@@ -116,18 +118,42 @@ async def update_pgvector_index_async(data_dir: str = "data") -> None:
 
     logger.info("Connecting to Postgres Database (Async)...")
     engine = create_async_engine(settings.DATABASE_URL)
+    pg_engine = PGEngine.from_engine(engine)
     
-    TABLE_NAME = "finsight_10k_vectors"
+    TABLE_NAME = "finsight_10k_hybrid"
     
-    vectorstore = PGVector(
-        connection=engine,
-        collection_name=TABLE_NAME,
-        embeddings=embeddings,
-        use_jsonb=True
+    hybrid_search_config = HybridSearchConfig(
+        tsv_column="content_tsv",
+        tsv_lang="pg_catalog.english",
+        fusion_function=reciprocal_rank_fusion,
+        fusion_function_parameters={
+            "rrf_k": 60,
+            "fetch_top_k": 10,
+        },
     )
     
-    logger.info("Creating vectorstore tables if they don't exist...")
-    await vectorstore.acreate_tables_if_not_exists()
+    logger.info("Creating hybrid vectorstore tables if they don't exist...")
+    await pg_engine.ainit_vectorstore_table(
+        table_name=TABLE_NAME,
+        vector_size=384,
+        id_column="langchain_id",
+        content_column="content",
+        embedding_column="embedding",
+        metadata_json_column="langchain_metadata",
+        hybrid_search_config=hybrid_search_config,
+        store_metadata=True,
+    )
+    
+    vectorstore = await PGVectorStore.create(
+        engine=pg_engine,
+        table_name=TABLE_NAME,
+        embedding_service=embeddings,
+        id_column="langchain_id",
+        content_column="content",
+        embedding_column="embedding",
+        metadata_json_column="langchain_metadata",
+        hybrid_search_config=hybrid_search_config,
+    )
 
     logger.info("Starting concurrent async ingestion into Postgres vector store...")
     batch_size = 200

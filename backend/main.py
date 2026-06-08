@@ -36,15 +36,35 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
             huggingfacehub_api_token=settings.HUGGINGFACEHUB_API_TOKEN
         )
         
-        logger.info("Connecting to Postgres database for vectorstore...")
-        engine = create_engine(settings.DATABASE_URL)
-        app.state.vectorstore = PGVector(
-            connection=engine,
-            collection_name="finsight_10k_vectors",
-            embeddings=embeddings,
-            use_jsonb=True
+        logger.info("Connecting to Postgres database for hybrid vectorstore...")
+        from sqlalchemy.ext.asyncio import create_async_engine
+        async_db_url = settings.DATABASE_URL.replace("postgresql+psycopg://", "postgresql+psycopg://")
+        engine = create_async_engine(async_db_url)
+        from langchain_postgres import PGEngine, PGVectorStore
+        from langchain_postgres.v2.hybrid_search_config import HybridSearchConfig, reciprocal_rank_fusion
+        
+        pg_engine = PGEngine.from_engine(engine)
+        
+        hybrid_search_config = HybridSearchConfig(
+            tsv_column="content_tsv",
+            tsv_lang="pg_catalog.english",
+            fusion_function=reciprocal_rank_fusion,
+            fusion_function_parameters={
+                "rrf_k": 60,
+                "fetch_top_k": 10,
+            },
         )
-        app.state.vectorstore.create_tables_if_not_exists()
+        
+        app.state.vectorstore = await PGVectorStore.create(
+            engine=pg_engine,
+            table_name="finsight_10k_hybrid",
+            embedding_service=embeddings,
+            id_column="langchain_id",
+            content_column="content",
+            embedding_column="embedding",
+            metadata_json_column="langchain_metadata",
+            hybrid_search_config=hybrid_search_config,
+        )
     
     app.state.llm = ChatGroq(
         temperature=0, 
@@ -111,10 +131,17 @@ async def chat_endpoint(request: ChatRequest, req: Request):
     current_llm = get_llm(req)
     
     # 1. Retrieve documents using Hybrid Search
-    docs = current_vectorstore.similarity_search(request.query, k=4)
+    docs_and_scores = await current_vectorstore.asimilarity_search_with_score(request.query, k=4)
     
-    # Confidence score mapping is tricky with RRF, defaulting to 0.0 for now
-    confidence = 0.0
+    docs = [d for d, s in docs_and_scores]
+    
+    # Calculate confidence score based on RRF max possible score (2/61 = ~0.03278)
+    if docs_and_scores:
+        top_score = docs_and_scores[0][1]
+        max_rrf_score = 2 / 61.0
+        confidence = min(100.0, (top_score / max_rrf_score) * 100)
+    else:
+        confidence = 0.0
     
     # 2. Extract citations
     citations = []
@@ -136,7 +163,7 @@ async def chat_endpoint(request: ChatRequest, req: Request):
             meta_event = {
                 "type": "meta",
                 "citations": [c.model_dump() for c in unique_citations],
-                "confidence_score": round(confidence, 1)
+                "confidence_score": confidence
             }
             yield f"data: {json.dumps(meta_event)}\n\n"
             
