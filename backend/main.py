@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from typing import List
 from pathlib import Path
 import logging
+import warnings
 
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEndpointEmbeddings
@@ -11,6 +12,9 @@ from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 
 from config import settings
+
+# Suppress LangChain deprecation warning for PyPDFLoader
+warnings.filterwarnings("ignore", category=DeprecationWarning, module="langchain_community")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

@@ -5,15 +5,15 @@ import warnings
 from pathlib import Path
 from typing import Set, Tuple, List
 from langchain_core.documents import Document
-
-# Suppress LangChain deprecation warning for PyPDFLoader
-warnings.filterwarnings("ignore", category=DeprecationWarning, module="langchain_community")
-
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEndpointEmbeddings
 from langchain_community.vectorstores import FAISS
 from config import settings
+
+# Suppress LangChain deprecation warning for PyPDFLoader
+warnings.filterwarnings("ignore", category=DeprecationWarning, module="langchain_community")
+
 
 
 logging.basicConfig(
