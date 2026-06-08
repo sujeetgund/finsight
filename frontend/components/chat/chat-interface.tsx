@@ -40,18 +40,83 @@ export function ChatInterface() {
       if (!res.ok) {
         throw new Error("Failed to fetch answer");
       }
-
-      const data = await res.json();
-      setChatHistory((prev) => [
-        ...prev,
-        { 
-          role: "assistant", 
-          content: data.answer, 
-          citations: data.citations, 
-          confidence_score: data.confidence_score,
-          is_grounded: data.is_grounded
-        },
-      ]);
+      
+      const reader = res.body?.getReader();
+      const decoder = new TextDecoder("utf-8");
+      
+      if (!reader) throw new Error("No reader available");
+      
+      let buffer = "";
+      
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        
+        buffer += decoder.decode(value, { stream: true });
+        
+        const lines = buffer.split("\n\n");
+        buffer = lines.pop() || "";
+        
+        for (const line of lines) {
+          if (line.startsWith("data: ")) {
+            const dataStr = line.slice(6); // remove "data: "
+            try {
+              const data = JSON.parse(dataStr);
+              
+              if (data.type === "meta") {
+                setLoading(false); // Stop the primary loading skeleton once we start receiving
+                setChatHistory((prev) => [
+                  ...prev,
+                  { 
+                    role: "assistant", 
+                    content: "", 
+                    citations: data.citations, 
+                    confidence_score: data.confidence_score,
+                  },
+                ]);
+              } else if (data.type === "chunk") {
+                setChatHistory((prev) => {
+                  const newHistory = [...prev];
+                  if (newHistory.length > 0 && newHistory[newHistory.length - 1].role === "assistant") {
+                    const lastMsg = newHistory[newHistory.length - 1];
+                    newHistory[newHistory.length - 1] = {
+                      ...lastMsg,
+                      content: lastMsg.content + data.content
+                    };
+                  }
+                  return newHistory;
+                });
+              } else if (data.type === "guard") {
+                setChatHistory((prev) => {
+                  const newHistory = [...prev];
+                  if (newHistory.length > 0 && newHistory[newHistory.length - 1].role === "assistant") {
+                    const lastMsg = newHistory[newHistory.length - 1];
+                    newHistory[newHistory.length - 1] = {
+                      ...lastMsg,
+                      is_grounded: data.is_grounded
+                    };
+                  }
+                  return newHistory;
+                });
+              } else if (data.type === "error") {
+                setChatHistory((prev) => {
+                  const newHistory = [...prev];
+                  if (newHistory.length > 0 && newHistory[newHistory.length - 1].role === "assistant") {
+                    const lastMsg = newHistory[newHistory.length - 1];
+                    newHistory[newHistory.length - 1] = {
+                      ...lastMsg,
+                      content: lastMsg.content + "\n[Error: " + data.content + "]"
+                    };
+                  }
+                  return newHistory;
+                });
+              }
+            } catch (e) {
+              console.error("Error parsing JSON chunk:", e);
+            }
+          }
+        }
+      }
     } catch (error) {
       console.error(error);
       setChatHistory((prev) => [

@@ -102,56 +102,63 @@ prompt = ChatPromptTemplate.from_template(template)
 def format_docs(docs):
     return "\n\n".join([f"Document: {d.metadata.get('source', 'Unknown')} (Page {d.metadata.get('page', 'Unknown')})\nContent: {d.page_content}" for d in docs])
 
-@app.post("/api/chat", response_model=ChatResponse)
+import json
+from fastapi.responses import StreamingResponse
+
+@app.post("/api/chat")
 async def chat_endpoint(request: ChatRequest, req: Request):
-    try:
-        current_vectorstore = get_vectorstore(req)
-        current_llm = get_llm(req)
+    current_vectorstore = get_vectorstore(req)
+    current_llm = get_llm(req)
+    
+    # 1. Retrieve documents using Hybrid Search
+    docs = current_vectorstore.similarity_search(request.query, k=4)
+    
+    # Confidence score mapping is tricky with RRF, defaulting to 0.0 for now
+    confidence = 0.0
+    
+    # 2. Extract citations
+    citations = []
+    for doc in docs:
+        source = Path(doc.metadata.get("source", "Unknown")).name
+        page = doc.metadata.get("page", 0) + 1 
+        citations.append(Citation(source=source, page=page))
         
-        # 1. Retrieve documents using Hybrid Search
-        docs = current_vectorstore.similarity_search(request.query, k=4)
-        
-        # Confidence score mapping is tricky with RRF, defaulting to 0.0 for now
-        confidence = 0.0
-        
-        # 2. Extract citations
-        citations = []
-        for doc in docs:
-            # PyPDFLoader usually stores source path and page (0-indexed)
-            source = Path(doc.metadata.get("source", "Unknown")).name
-            page = doc.metadata.get("page", 0) + 1 # Convert to 1-indexed for user-friendly display
-            citations.append(Citation(source=source, page=page))
+    seen = set()
+    unique_citations = []
+    for c in citations:
+        key = (c.source, c.page)
+        if key not in seen:
+            seen.add(key)
+            unique_citations.append(c)
+
+    async def generate_stream():
+        try:
+            meta_event = {
+                "type": "meta",
+                "citations": [c.model_dump() for c in unique_citations],
+                "confidence_score": round(confidence, 1)
+            }
+            yield f"data: {json.dumps(meta_event)}\n\n"
             
-        # Deduplicate citations while preserving order
-        seen = set()
-        unique_citations = []
-        for c in citations:
-            key = (c.source, c.page)
-            if key not in seen:
-                seen.add(key)
-                unique_citations.append(c)
-        
-        # 3. Generate answer
-        context_str = format_docs(docs)
-        chain = prompt | current_llm
-        
-        response = chain.invoke({"context": context_str, "question": request.query})
-        answer_text = response.content
-        
-        # 4. Check hallucination guard
-        from guard import check_hallucination
-        is_grounded = check_hallucination(context_str, answer_text)
-        
-        return ChatResponse(
-            answer=answer_text,
-            citations=unique_citations,
-            confidence_score=round(confidence, 1),
-            is_grounded=is_grounded
-        )
-        
-    except Exception as e:
-        logger.error(f"Error processing query: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal server error occurred while processing your request.")
+            context_str = format_docs(docs)
+            chain = prompt | current_llm
+            full_answer = ""
+            
+            async for chunk in chain.astream({"context": context_str, "question": request.query}):
+                content = chunk.content
+                if content:
+                    full_answer += content
+                    yield f"data: {json.dumps({'type': 'chunk', 'content': content})}\n\n"
+                    
+            from guard import check_hallucination
+            is_grounded = check_hallucination(context_str, full_answer)
+            yield f"data: {json.dumps({'type': 'guard', 'is_grounded': is_grounded})}\n\n"
+            
+        except Exception as e:
+            logger.error(f"Error processing query: {str(e)}", exc_info=True)
+            yield f"data: {json.dumps({'type': 'error', 'content': 'Internal server error occurred.'})}\n\n"
+
+    return StreamingResponse(generate_stream(), media_type="text/event-stream")
 
 if __name__ == "__main__":
     import uvicorn
