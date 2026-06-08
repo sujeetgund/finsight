@@ -36,6 +36,7 @@ class ChatResponse(BaseModel):
     answer: str
     citations: List[Citation]
     confidence_score: float
+    is_grounded: bool
 
 # Global variables for lazy loading
 vectorstore = None
@@ -117,11 +118,17 @@ async def chat_endpoint(request: ChatRequest):
         chain = prompt | current_llm
         
         response = chain.invoke({"context": context_str, "question": request.query})
+        answer_text = response.content
+        
+        # 4. Check hallucination guard
+        from guard import check_hallucination
+        is_grounded = check_hallucination(current_llm, context_str, answer_text)
         
         return ChatResponse(
-            answer=response.content,
+            answer=answer_text,
             citations=unique_citations,
-            confidence_score=round(confidence, 1)
+            confidence_score=round(confidence, 1),
+            is_grounded=is_grounded
         )
         
     except Exception as e:

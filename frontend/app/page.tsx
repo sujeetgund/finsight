@@ -8,7 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 export default function ChatPage() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
-  const [chatHistory, setChatHistory] = useState<{ role: string; content: string; citations?: any[]; confidence_score?: number }[]>([]);
+  const [chatHistory, setChatHistory] = useState<{ role: string; content: string; citations?: any[]; confidence_score?: number; is_grounded?: boolean }[]>([]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,7 +33,13 @@ export default function ChatPage() {
       const data = await res.json();
       setChatHistory((prev) => [
         ...prev,
-        { role: "assistant", content: data.answer, citations: data.citations, confidence_score: data.confidence_score },
+        { 
+          role: "assistant", 
+          content: data.answer, 
+          citations: data.citations, 
+          confidence_score: data.confidence_score,
+          is_grounded: data.is_grounded
+        },
       ]);
     } catch (error) {
       console.error(error);
@@ -110,6 +116,18 @@ export default function ChatPage() {
                             </span>
                           ))}
                         </div>
+                        
+                        {msg.is_grounded === false && (
+                          <div className="mt-2 p-3 bg-[#f4b400]/10 border border-[#f4b400] flex items-center gap-3">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f4b400" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+                              <path d="M12 9v4"/><path d="M12 17h.01"/>
+                            </svg>
+                            <span className="text-xs font-bold uppercase tracking-[1px] text-[#f4b400]">
+                              WARNING: This answer may contain information not fully supported by the retrieved context.
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
