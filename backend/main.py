@@ -1,10 +1,11 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, AsyncGenerator
 from pathlib import Path
 import logging
 import warnings
+from contextlib import asynccontextmanager
 
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEndpointEmbeddings
@@ -19,7 +20,31 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module="langchain
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="FinSight API")
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator:
+    # Load resources on startup
+    index_path = Path("faiss_index")
+    if not index_path.exists() or not (index_path / "index.faiss").exists():
+        logger.warning("FAISS index not found on startup. Please run ingestion first.")
+        app.state.vectorstore = None
+    else:
+        embeddings = HuggingFaceEndpointEmbeddings(
+            model="sentence-transformers/all-MiniLM-L6-v2",
+            task="feature-extraction",
+            huggingfacehub_api_token=settings.HUGGINGFACEHUB_API_TOKEN
+        )
+        app.state.vectorstore = FAISS.load_local(str(index_path), embeddings, allow_dangerous_deserialization=True)
+    
+    app.state.llm = ChatGroq(
+        temperature=0, 
+        model_name="llama-3.1-8b-instant", 
+        groq_api_key=settings.GROQ_API_KEY
+    )
+    
+    yield
+    # Clean up on shutdown if needed
+
+app = FastAPI(title="FinSight API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -39,37 +64,18 @@ class Citation(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     citations: List[Citation]
-    confidence_score: float
+    confidence_score: float  # Now represents raw FAISS L2 distance
     is_grounded: bool
 
-# Global variables for lazy loading
-vectorstore = None
-llm = None
+def get_vectorstore(request: Request):
+    if not request.app.state.vectorstore:
+        raise HTTPException(status_code=500, detail="FAISS index not available.")
+    return request.app.state.vectorstore
 
-def get_vectorstore():
-    global vectorstore
-    if vectorstore is None:
-        index_path = Path("faiss_index")
-        if not index_path.exists() or not (index_path / "index.faiss").exists():
-            raise HTTPException(status_code=500, detail="FAISS index not found. Please run ingestion first.")
-            
-        embeddings = HuggingFaceEndpointEmbeddings(
-            model="sentence-transformers/all-MiniLM-L6-v2",
-            task="feature-extraction",
-            huggingfacehub_api_token=settings.HUGGINGFACEHUB_API_TOKEN
-        )
-        vectorstore = FAISS.load_local(str(index_path), embeddings, allow_dangerous_deserialization=True)
-    return vectorstore
-
-def get_llm():
-    global llm
-    if llm is None:
-        llm = ChatGroq(
-            temperature=0, 
-            model_name="llama-3.1-8b-instant", 
-            groq_api_key=settings.GROQ_API_KEY
-        )
-    return llm
+def get_llm(request: Request):
+    if not request.app.state.llm:
+        raise HTTPException(status_code=500, detail="LLM not initialized.")
+    return request.app.state.llm
 
 template = """You are a financial analyst assistant. Answer the user's question based ONLY on the following context retrieved from 10-K filings. 
 If you don't know the answer based on the context, say so. Do not invent information.
@@ -86,19 +92,19 @@ def format_docs(docs):
     return "\n\n".join([f"Document: {d.metadata.get('source', 'Unknown')} (Page {d.metadata.get('page', 'Unknown')})\nContent: {d.page_content}" for d in docs])
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat_endpoint(request: ChatRequest):
+async def chat_endpoint(request: ChatRequest, req: Request):
     try:
-        current_vectorstore = get_vectorstore()
-        current_llm = get_llm()
+        current_vectorstore = get_vectorstore(req)
+        current_llm = get_llm(req)
         
         # 1. Retrieve documents with scores (FAISS L2 distance)
         docs_and_scores = current_vectorstore.similarity_search_with_score(request.query, k=4)
         docs = [d[0] for d in docs_and_scores]
         scores = [d[1] for d in docs_and_scores]
         
-        # Calculate rough confidence score from L2 distance (lower is better)
-        best_distance = min(scores) if scores else 1.0
-        confidence = max(0.0, min(100.0, 100.0 - (best_distance * 50.0)))
+        # We now return the raw FAISS L2 distance
+        best_distance = min(scores) if scores else 0.0
+        confidence = best_distance
         
         # 2. Extract citations
         citations = []
@@ -126,7 +132,7 @@ async def chat_endpoint(request: ChatRequest):
         
         # 4. Check hallucination guard
         from guard import check_hallucination
-        is_grounded = check_hallucination(current_llm, context_str, answer_text)
+        is_grounded = check_hallucination(context_str, answer_text)
         
         return ChatResponse(
             answer=answer_text,

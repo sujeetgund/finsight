@@ -50,75 +50,30 @@ def test_format_docs():
     assert "Content: Apple reported $100B revenue." in formatted
     assert "Document: msft_10k.pdf (Page 1)" in formatted
 
-def test_check_hallucination_grounded():
-    # Mock the LLM chain
-    class MockResult:
-        is_grounded = True
-        
-    class MockChain:
-        def invoke(self, inputs):
-            return MockResult()
-            
-    class MockStructuredLLM:
-        pass
-        
-    class MockLLM:
-        def with_structured_output(self, schema):
-            return MockStructuredLLM()
-            
-    # Mock the prompt | structured_llm pipeline
-    # The actual implementation builds the chain inside check_hallucination.
-    # We can mock the llm parameter passed to the function.
+def test_check_hallucination_grounded(monkeypatch):
+    from guard import check_hallucination, GroundedCheck
+    from langchain_core.runnables import RunnableLambda
     
     class FakeLLM:
         def with_structured_output(self, schema):
-            class FakeStructuredLLM:
-                def __init__(self, schema):
-                    self.schema = schema
-            return FakeStructuredLLM(schema)
-            
-    import guard
-    # Overriding the ChatPromptTemplate behavior or just mock the chain
-    original_prompt = guard.ChatPromptTemplate.from_template
-    
-    class FakePrompt:
-        def __or__(self, other):
-            class FakeChain:
-                def invoke(self, inputs):
-                    class FakeRes:
-                        is_grounded = True
-                    return FakeRes()
-            return FakeChain()
+            return RunnableLambda(lambda x: GroundedCheck(is_grounded=True))
 
-    guard.ChatPromptTemplate.from_template = lambda x: FakePrompt()
+    # Mock ChatGroq initialization
+    monkeypatch.setattr("langchain_groq.ChatGroq", lambda **kwargs: FakeLLM())
     
-    try:
-        result = check_hallucination(FakeLLM(), "Context", "Answer")
-        assert result is True
-    finally:
-        guard.ChatPromptTemplate.from_template = original_prompt
+    result = check_hallucination("Context", "Answer")
+    assert result is True
 
-def test_check_hallucination_not_grounded():
-    import guard
-    original_prompt = guard.ChatPromptTemplate.from_template
-    
-    class FakePrompt:
-        def __or__(self, other):
-            class FakeChain:
-                def invoke(self, inputs):
-                    class FakeRes:
-                        is_grounded = False
-                    return FakeRes()
-            return FakeChain()
-
-    guard.ChatPromptTemplate.from_template = lambda x: FakePrompt()
+def test_check_hallucination_not_grounded(monkeypatch):
+    from guard import check_hallucination, GroundedCheck
+    from langchain_core.runnables import RunnableLambda
     
     class FakeLLM:
         def with_structured_output(self, schema):
-            return MagicMock()
+            return RunnableLambda(lambda x: GroundedCheck(is_grounded=False))
+
+    # Mock ChatGroq initialization
+    monkeypatch.setattr("langchain_groq.ChatGroq", lambda **kwargs: FakeLLM())
             
-    try:
-        result = check_hallucination(FakeLLM(), "Context", "Answer")
-        assert result is False
-    finally:
-        guard.ChatPromptTemplate.from_template = original_prompt
+    result = check_hallucination("Context", "Answer")
+    assert result is False
