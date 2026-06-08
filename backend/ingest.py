@@ -1,7 +1,13 @@
 import glob
 import json
 import logging
+import warnings
 from pathlib import Path
+from typing import Set, Tuple, List
+from langchain_core.documents import Document
+
+# Suppress LangChain deprecation warning for PyPDFLoader
+warnings.filterwarnings("ignore", category=DeprecationWarning, module="langchain_community")
 
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -18,19 +24,19 @@ logger = logging.getLogger(__name__)
 
 INGESTED_FILES_RECORD = Path("data", "ingested.json")
 
-def get_ingested_files():
+def get_ingested_files() -> Set[str]:
     """Returns a set of already ingested file paths."""
     if INGESTED_FILES_RECORD.exists():
         with open(INGESTED_FILES_RECORD, "r") as f:
             return set(json.load(f))
     return set()
 
-def save_ingested_files(ingested_files: set):
+def save_ingested_files(ingested_files: Set[str]) -> None:
     """Saves the set of ingested file paths."""
     with open(INGESTED_FILES_RECORD, "w") as f:
         json.dump(list(ingested_files), f)
 
-def load_new_documents(data_dir: str, ingested_files: set):
+def load_new_documents(data_dir: str, ingested_files: Set[str]) -> Tuple[List[Document], List[str]]:
     """Loads PDF documents from the given directory that haven't been ingested yet."""
     pdf_files = glob.glob(str(Path(data_dir) / "*.pdf"))
     if not pdf_files:
@@ -53,7 +59,7 @@ def load_new_documents(data_dir: str, ingested_files: set):
         
     return docs, new_files
 
-def update_faiss_index(data_dir: str = "data", index_path: str = "faiss_index"):
+def update_faiss_index(data_dir: str = "data", index_path: str = "faiss_index") -> None:
     """Ingests new PDFs, chunks them, embeds and updates/saves to FAISS."""
     if not settings.HUGGINGFACEHUB_API_TOKEN:
         logger.warning("HUGGINGFACEHUB_API_TOKEN is not set in environment or .env file.")
